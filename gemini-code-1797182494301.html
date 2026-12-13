@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>LAFVIN 4WD — Control & Caracol</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; user-select: none; -webkit-user-select: none; }
+    body { margin: 0; padding: 10px; background: #0f172a; color: #f8fafc; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+    h2 { margin: 2px 0; font-size: 1.1rem; color: #38bdf8; }
+    .card { width: 100%; max-width: 440px; background: #1e293b; border-radius: 12px; padding: 10px; box-shadow: 0 4px 10px rgba(0,0,0,0.3); }
+    .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+    button { border: none; border-radius: 8px; padding: 11px; font-weight: 700; font-size: 0.9rem; cursor: pointer; color: #fff; }
+    .btn-blue { background: #0284c7; flex: 1; }
+    .btn-red { background: #dc2626; }
+    .btn-green { background: #16a34a; }
+    .status { font-size: 0.82rem; margin-top: 6px; color: #94a3b8; }
+    .status span { font-weight: bold; color: #f87171; }
+    .status.ok span { color: #4ade80; }
+    .telemetry { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; text-align: center; margin-top: 8px; }
+    .tele-box { background: #0f172a; padding: 7px 4px; border-radius: 8px; font-size: 0.75rem; color: #94a3b8; }
+    .tele-box strong { display: block; font-size: 0.95rem; color: #38bdf8; margin-top: 2px; }
+    .input-group { display: flex; flex-direction: column; flex: 1; font-size: 0.72rem; color: #94a3b8; gap: 3px; }
+    input { width: 100%; padding: 8px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #fff; font-size: 0.95rem; text-align: center; }
+    canvas { width: 100%; height: 175px; background: #090d16; border-radius: 8px; border: 1px solid #334155; margin-top: 8px; display: block; }
+    .dpad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; max-width: 260px; margin: 2px auto; }
+    .dpad button { height: 62px; font-size: 1.3rem; background: #334155; touch-action: none; }
+    .dpad button.active-btn { background: #0284c7; }
+    .dpad .stop { background: #dc2626; font-size: 0.95rem; }
+  </style>
+</head>
+<body>
+
+  <h2>LAFVIN 4WD — Caracol & Sensores</h2>
+
+  <div class="card">
+    <div class="row">
+      <button class="btn-blue" id="btnConnect">Conectar JDY-16</button>
+      <button class="btn-red" id="btnDisconnect" disabled>Salir</button>
+    </div>
+    <div class="status" id="statusBox">Estado: <span>Desconectado</span></div>
+    <div class="telemetry">
+      <div class="tele-box">Radar<strong id="valDist">-- cm</strong></div>
+      <div class="tele-box">Modo<strong id="valModo">Manual</strong></div>
+      <div class="tele-box">Posición (cm)<strong id="valPos">0, 0</strong></div>
+      <div class="tele-box">Temp / Hum<strong id="valDHT">--°C / --%</strong></div>
+      <div class="tele-box">Sonido<strong id="valSonido">Normal</strong></div>
+      <div class="tele-box">Nivel Agua<strong id="valAgua">Seco</strong></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="align-items: flex-end;">
+      <div class="input-group">
+        <span>Ancho (cm)</span>
+        <input type="number" id="inpAncho" value="150" />
+      </div>
+      <div class="input-group">
+        <span>Largo (cm)</span>
+        <input type="number" id="inpLargo" value="200" />
+      </div>
+      <button class="btn-green" id="btnBarrer">Caracol</button>
+    </div>
+    <canvas id="radarCanvas" width="380" height="175"></canvas>
+  </div>
+
+  <div class="card">
+    <div class="dpad">
+      <div></div>
+      <button data-cmd="F">▲</button>
+      <div></div>
+      <button data-cmd="L">◄</button>
+      <button class="stop" id="btnStop">STOP</button>
+      <button data-cmd="R">►</button>
+      <div></div>
+      <button data-cmd="B">▼</button>
+      <div></div>
+    </div>
+  </div>
+
+<script>
+  const SERVICE_UUID = "0000ffe0-0000-1000-8000-00805f9b34fb";
+  const CHAR_UUID    = "0000ffe1-0000-1000-8000-00805f9b34fb";
+  let bleDevice = null, bleChar = null, rxBuffer = "";
+  let anchoHab = 150, largoHab = 200;
+
+  const statusBox = document.getElementById("statusBox");
+  const btnConnect = document.getElementById("btnConnect");
+  const btnDisconnect = document.getElementById("btnDisconnect");
+  const canvas = document.getElementById("radarCanvas");
+  const ctx = canvas.getContext("2d");
+
+  function limpiarMapa() {
+    ctx.fillStyle = "#090d16";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = "#334155";
+    ctx.strokeRect(12, 12, canvas.width - 24, canvas.height - 24);
+  }
+  limpiarMapa();
+
+  function dibujarPunto(x, y, dist) {
+    const px = 12 + Math.min(1, Math.max(0, x / anchoHab)) * (canvas.width - 24);
+    const py = (canvas.height - 12) - Math.min(1, Math.max(0, y / largoHab)) * (canvas.height - 24);
+    ctx.fillStyle = "#22c55e";
+    ctx.beginPath(); ctx.arc(px, py, 4, 0, Math.PI * 2); ctx.fill();
+    if (dist > 0 && dist < 22) {
+      ctx.fillStyle = "#ef4444";
+      ctx.beginPath(); ctx.arc(px, py, 5, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+
+  btnConnect.addEventListener("click", async () => {
+    try {
+      bleDevice = await navigator.bluetooth.requestDevice({
+        filters: [{ services: [SERVICE_UUID] }],
+        optionalServices: [SERVICE_UUID]
+      });
+      bleDevice.addEventListener("gattserverdisconnected", () => {
+        statusBox.className = "status";
+        statusBox.innerHTML = "Estado: <span>Desconectado</span>";
+        btnConnect.disabled = false; btnDisconnect.disabled = true;
+      });
+      const server = await bleDevice.gatt.connect();
+      const service = await server.getPrimaryService(SERVICE_UUID);
+      bleChar = await service.getCharacteristic(CHAR_UUID);
+      await bleChar.startNotifications();
+      bleChar.addEventListener("characteristicvaluechanged", recibirDatos);
+      statusBox.className = "status ok";
+      statusBox.innerHTML = `Estado: <span>Conectado (${bleDevice.name || "JDY-16"})</span>`;
+      btnConnect.disabled = true; btnDisconnect.disabled = false;
+    } catch (err) { alert("Error BLE: " + err.message); }
+  });
+
+  btnDisconnect.addEventListener("click", () => {
+    if (bleDevice && bleDevice.gatt.connected) bleDevice.gatt.disconnect();
+  });
+
+  async function enviarDirecto(texto) {
+    if (!bleChar) return;
+    const data = new TextEncoder().encode(texto);
+    try {
+      await bleChar.writeValueWithoutResponse(data);
+    } catch (e) {
+      try { await bleChar.writeValue(data); } catch (err) {}
+    }
+  }
+
+  function recibirDatos(event) {
+    rxBuffer += new TextDecoder().decode(event.target.value);
+    if (rxBuffer.includes("\n")) {
+      const lineas = rxBuffer.split("\n");
+      rxBuffer = lineas.pop();
+      lineas.forEach(linea => {
+        const p = linea.trim().split(",");
+        if (p[0] === "M" && p.length >= 2) {
+          document.getElementById("valDist").textContent = p[1] + " cm";
+        } else if (p[0] === "A" && p.length >= 5) {
+          document.getElementById("valDHT").textContent = `${p[1]}°C / ${p[2]}%`;
+          document.getElementById("valSonido").textContent = (p[3] === "1") ? "RUIDO" : "Normal";
+          const aguaVal = parseInt(p[4]) || 0;
+          document.getElementById("valAgua").textContent = (aguaVal > 450) ? `AGUA (${aguaVal})` : `Seco (${aguaVal})`;
+        } else if ((p[0] === "P" || p[0] === "FIN") && p.length >= 5) {
+          const x = parseInt(p[1]) || 0, y = parseInt(p[2]) || 0, d = parseInt(p[3]) || 0;
+          document.getElementById("valPos").textContent = `${x}, ${y}`;
+          document.getElementById("valDist").textContent = d + " cm";
+          document.getElementById("valDHT").textContent = `${p[4]}°C`;
+          dibujarPunto(x, y, d);
+          if (p[0] === "FIN") {
+            document.getElementById("valModo").textContent = "Manual";
+            alert("¡Recorrido en caracol completado!");
+          }
+        }
+      });
+    }
+  }
+
+  document.getElementById("btnBarrer").addEventListener("click", async () => {
+    anchoHab = Math.max(40, parseInt(document.getElementById("inpAncho").value) || 150);
+    largoHab = Math.max(40, parseInt(document.getElementById("inpLargo").value) || 200);
+    limpiarMapa();
+    document.getElementById("valModo").textContent = "Caracol";
+    // Envía comando de inicio de caracol con margen limpio
+    await enviarDirecto(`%M,${anchoHab},${largoHab}#`);
+  });
+
+  function iniciarMando(btn, letra) {
+    document.querySelectorAll(".dpad button").forEach(b => b.classList.remove("active-btn"));
+    btn.classList.add("active-btn");
+    document.getElementById("valModo").textContent = "Manual";
+    // Envía carácter único repetido (no requiere esperar '#' para reaccionar al instante)
+    enviarDirecto(letra + letra);
+  }
+
+  function detenerMando() {
+    document.querySelectorAll(".dpad button").forEach(b => b.classList.remove("active-btn"));
+    document.getElementById("valModo").textContent = "Manual";
+    enviarDirecto("QQ");
+    setTimeout(() => enviarDirecto("QQ"), 70);
+  }
+
+  document.querySelectorAll(".dpad button[data-cmd]").forEach(btn => {
+    const letra = btn.getAttribute("data-cmd");
+    btn.addEventListener("touchstart", (e) => { e.preventDefault(); iniciarMando(btn, letra); }, { passive: false });
+    btn.addEventListener("touchend",   (e) => { e.preventDefault(); detenerMando(); }, { passive: false });
+    btn.addEventListener("touchcancel", () => detenerMando());
+    btn.addEventListener("mousedown",  () => iniciarMando(btn, letra));
+    btn.addEventListener("mouseup",    () => detenerMando());
+  });
+
+  document.getElementById("btnStop").addEventListener("touchstart", (e) => { e.preventDefault(); detenerMando(); }, { passive: false });
+  document.getElementById("btnStop").addEventListener("mousedown",  () => detenerMando());
+</script>
+</body>
+</html>
